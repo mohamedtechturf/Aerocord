@@ -30,6 +30,9 @@ please make it deliberately:
 - Group DMs.
 - Real-time messaging: send/receive, with a scrollback of the last 50 messages
   loaded per conversation.
+- Search within the loaded conversation history with Ctrl+F.
+- Display basic embed previews and attachment names/links; web links open in
+  the default browser.
 - Typing indicators ("X is typing...").
 - Status switching (Online/Away/Busy/Appear Offline) with a custom status
   message, reflected on Discord for real.
@@ -52,12 +55,13 @@ please make it deliberately:
   NAudio for mic/speaker access) that couldn't be fetched in the offline
   environment this was built in. The code has clear `TODO(audio)` markers
   showing exactly where to wire that in — see `Core/DiscordVoiceClient.cs`.
-- No screen share, threads, forums, stickers, embeds rendering, reactions,
+- No screen share, threads, forums, full rich embed rendering, reactions,
   file upload/download, message editing, or emoji/GIF picker yet. The
   architecture (REST + Gateway clients, `AppState`, message model) is set up
   so these are all incremental additions, not rewrites.
-- No message search, read receipts, or push notifications when fully closed
-  (it needs to be running, even if minimized to tray, to receive anything).
+- No cross-channel/server-side search, read receipts, or push notifications
+  when fully closed (it needs to be running, even if minimized to tray, to
+  receive anything).
 
 ## Building it
 

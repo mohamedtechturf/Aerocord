@@ -39,7 +39,8 @@ namespace Aerocord.Core
             {
                 if (!MessageCache.ContainsKey(m.ChannelId))
                     MessageCache[m.ChannelId] = new List<DiscordMessage>();
-                MessageCache[m.ChannelId].Add(m);
+                if (!MessageCache[m.ChannelId].Any(cached => cached.Id == m.Id))
+                    MessageCache[m.ChannelId].Add(m);
                 MessageArrived?.Invoke(m);
             };
             Gateway.PresenceUpdated += (uid, status) =>

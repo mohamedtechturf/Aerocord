@@ -169,6 +169,8 @@ namespace Aerocord.Core
         public DiscordUser Author;
         public DateTime Timestamp;
         public bool IsFromSelf;
+        public readonly List<DiscordAttachment> Attachments = new List<DiscordAttachment>();
+        public readonly List<DiscordEmbed> Embeds = new List<DiscordEmbed>();
 
         public static DiscordMessage FromJson(JNode n)
         {
@@ -180,7 +182,45 @@ namespace Aerocord.Core
             DateTime ts;
             DateTime.TryParse(n["timestamp"].AsString(""), out ts);
             m.Timestamp = ts;
+            foreach (var attachment in n["attachments"].Items())
+                m.Attachments.Add(DiscordAttachment.FromJson(attachment));
+            foreach (var embed in n["embeds"].Items())
+                m.Embeds.Add(DiscordEmbed.FromJson(embed));
             return m;
+        }
+    }
+
+    public class DiscordAttachment
+    {
+        public string FileName;
+        public string Url;
+        public long Size;
+
+        public static DiscordAttachment FromJson(JNode n)
+        {
+            return new DiscordAttachment
+            {
+                FileName = n["filename"].AsString("Attachment"),
+                Url = n["url"].AsString(null),
+                Size = n["size"].AsLong()
+            };
+        }
+    }
+
+    public class DiscordEmbed
+    {
+        public string Title;
+        public string Description;
+        public string Url;
+
+        public static DiscordEmbed FromJson(JNode n)
+        {
+            return new DiscordEmbed
+            {
+                Title = n["title"].AsString(null),
+                Description = n["description"].AsString(null),
+                Url = n["url"].AsString(null)
+            };
         }
     }
     

@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Threading.Tasks;
@@ -13,11 +15,18 @@ namespace Aerocord.UI
 
         private readonly DiscordChannel _channel;
         private Panel _headerPanel;
+        private Panel _searchPanel;
         private RichTextBox _transcript;
         private TextBox _inputBox;
+        private TextBox _searchBox;
+        private Label _searchInfo;
         private Button _sendButton;
         private Button _nudgeButton;
         private Label _typingLabel;
+        private readonly HashSet<string> _displayedMessageIds = new HashSet<string>();
+        private int _lastSearchIndex;
+        private int _highlightStart = -1;
+        private int _highlightLength;
 
         private DateTime _lastTypingSent = DateTime.MinValue;
         private Timer _typingClearTimer;
@@ -28,6 +37,8 @@ namespace Aerocord.UI
         {
             _channel = channel;
             BuildUi();
+            KeyPreview = true;
+            KeyDown += ChatWindowForm_KeyDown;
             Load += ChatWindowForm_Load;
             App.TypingSeen += OnTypingSeen;
             FormClosed += (s, e) => App.TypingSeen -= OnTypingSeen;
@@ -63,6 +74,35 @@ namespace Aerocord.UI
             };
             Controls.Add(_typingLabel);
 
+            _searchPanel = new Panel { Dock = DockStyle.Top, Height = 34, Visible = false, BackColor = MsnTheme.WindowBackground };
+            _searchBox = new TextBox { Location = new Point(6, 5), Width = 125, Font = MsnTheme.FontNormal };
+            _searchBox.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    FindNext();
+                }
+            };
+            _searchBox.TextChanged += (s, e) =>
+            {
+                _lastSearchIndex = 0;
+                _searchInfo.Text = "";
+            };
+            var findButton = new Button { Text = "Next", Size = new Size(70, 24), Location = new Point(137, 4) };
+            MsnTheme.StyleFlatButton(findButton);
+            findButton.Click += (s, e) => FindNext();
+            var closeSearchButton = new Button { Text = "×", Size = new Size(26, 24), Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(Width - 36, 4) };
+            MsnTheme.StyleFlatButton(closeSearchButton);
+            closeSearchButton.Click += (s, e) => CloseSearch();
+            _searchInfo = new Label { Location = new Point(215, 8), Size = new Size(50, 16), Font = MsnTheme.FontSmall, ForeColor = Color.DimGray };
+            _searchPanel.Controls.Add(_searchBox);
+            _searchPanel.Controls.Add(findButton);
+            _searchPanel.Controls.Add(_searchInfo);
+            _searchPanel.Controls.Add(closeSearchButton);
+            _searchPanel.Resize += (s, e) => closeSearchButton.Left = _searchPanel.ClientSize.Width - closeSearchButton.Width - 6;
+            Controls.Add(_searchPanel);
+
             var bottomPanel = new Panel { Dock = DockStyle.Bottom, Height = 110 };
             _inputBox = new TextBox
             {
@@ -97,8 +137,10 @@ namespace Aerocord.UI
                 ReadOnly = true,
                 BackColor = Color.White,
                 BorderStyle = BorderStyle.None,
-                Font = MsnTheme.FontNormal
+                Font = MsnTheme.FontNormal,
+                DetectUrls = true
             };
+            _transcript.LinkClicked += Transcript_LinkClicked;
             Controls.Add(_transcript);
             _transcript.BringToFront();
 
@@ -126,15 +168,102 @@ namespace Aerocord.UI
 
         private void InputBox_KeyDown(object sender, KeyEventArgs e)
         {
-            if (e.KeyCode == Keys.Enter && !e.Shift)
+            if (e.KeyCode == Keys.Enter && !e.Shift && _sendButton.Enabled)
             {
                 e.SuppressKeyPress = true;
                 _ = SendCurrentInputAsync();
             }
         }
 
+        private void ChatWindowForm_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Control && e.KeyCode == Keys.F)
+            {
+                e.SuppressKeyPress = true;
+                _searchPanel.Visible = true;
+                _searchBox.Focus();
+                _searchBox.SelectAll();
+            }
+            else if (e.KeyCode == Keys.Escape && _searchPanel.Visible)
+            {
+                CloseSearch();
+            }
+        }
+
+        private void CloseSearch()
+        {
+            ClearSearchHighlight();
+            _searchPanel.Visible = false;
+            _searchInfo.Text = "";
+            _transcript.Focus();
+        }
+
+        private void FindNext()
+        {
+            string query = _searchBox.Text;
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                _searchInfo.Text = "Enter text to search";
+                return;
+            }
+
+            ClearSearchHighlight();
+
+            int start = Math.Min(_lastSearchIndex, _transcript.TextLength);
+            int found = _transcript.Find(query, start, RichTextBoxFinds.None);
+            if (found < 0 && start > 0)
+                found = _transcript.Find(query, 0, RichTextBoxFinds.None);
+            if (found < 0)
+            {
+                _searchInfo.Text = "No hits";
+                _lastSearchIndex = 0;
+                _highlightStart = -1;
+                return;
+            }
+
+            _transcript.SelectionStart = found;
+            _transcript.SelectionLength = query.Length;
+            _transcript.SelectionBackColor = Color.FromArgb(255, 242, 170);
+            _transcript.ScrollToCaret();
+            _lastSearchIndex = found + query.Length;
+            _highlightStart = found;
+            _highlightLength = query.Length;
+            _searchInfo.Text = "Found";
+        }
+
+        private void ClearSearchHighlight()
+        {
+            if (_highlightStart < 0) return;
+            _transcript.SelectionStart = _highlightStart;
+            _transcript.SelectionLength = _highlightLength;
+            _transcript.SelectionBackColor = _transcript.BackColor;
+            _highlightStart = -1;
+            _highlightLength = 0;
+        }
+
+        private void Transcript_LinkClicked(object sender, LinkClickedEventArgs e)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(e.LinkText, UriKind.Absolute, out uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            {
+                AppendSystemLine("Only web links can be opened.");
+                return;
+            }
+
+            try
+            {
+                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                AppendSystemLine("Couldn't open link: " + ex.Message);
+            }
+        }
+
         private async void InputBox_TextChanged(object sender, EventArgs e)
         {
+            if (string.IsNullOrWhiteSpace(_inputBox.Text)) return;
             if ((DateTime.UtcNow - _lastTypingSent).TotalSeconds < 4) return;
             _lastTypingSent = DateTime.UtcNow;
             try { await App.Rest.SendTypingAsync(_channel.Id); } catch { /* non-critical */ }
@@ -143,17 +272,28 @@ namespace Aerocord.UI
         private async Task SendCurrentInputAsync()
         {
             string text = _inputBox.Text.Trim();
-            if (string.IsNullOrEmpty(text)) return;
-            _inputBox.Clear();
+            if (string.IsNullOrEmpty(text) || !_sendButton.Enabled) return;
+            _sendButton.Enabled = false;
+            _inputBox.Enabled = false;
             try
             {
                 var sent = await App.Rest.SendMessageAsync(_channel.Id, text);
                 sent.IsFromSelf = true;
                 AppendMessage(sent, true);
+                _inputBox.Clear();
             }
             catch (Exception ex)
             {
                 AppendSystemLine("Failed to send: " + ex.Message);
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    _inputBox.Enabled = true;
+                    _sendButton.Enabled = true;
+                    _inputBox.Focus();
+                }
             }
         }
 
@@ -175,13 +315,15 @@ namespace Aerocord.UI
                 AppendSystemLine((msg.Author != null ? msg.Author.DisplayName : "Someone") + " sent you a nudge!");
                 return;
             }
-            AppendMessage(msg, false);
+            AppendMessage(msg, msg.IsFromSelf);
             if (WindowState == FormWindowState.Minimized || !ContainsFocus)
                 System.Media.SystemSounds.Asterisk.Play();
         }
 
         private void AppendMessage(DiscordMessage msg, bool isSelf)
         {
+            if (!string.IsNullOrEmpty(msg.Id) && !_displayedMessageIds.Add(msg.Id)) return;
+
             string who = isSelf ? "You" : (msg.Author != null ? msg.Author.DisplayName : "Unknown");
             Color nameColor = isSelf ? Color.FromArgb(0x0B, 0x6E, 0x0B) : MsnTheme.HeaderBottom;
 
@@ -197,7 +339,37 @@ namespace Aerocord.UI
 
             _transcript.SelectionColor = Color.Black;
             _transcript.SelectionFont = MsnTheme.FontNormal;
-            _transcript.AppendText(msg.Content + "\n\n");
+            if (!string.IsNullOrEmpty(msg.Content))
+                _transcript.AppendText(msg.Content + "\n");
+
+            foreach (var embed in msg.Embeds)
+            {
+                if (!string.IsNullOrEmpty(embed.Title))
+                {
+                    _transcript.SelectionColor = MsnTheme.LinkBlue;
+                    _transcript.SelectionFont = MsnTheme.FontBold;
+                    _transcript.AppendText(embed.Title + "\n");
+                }
+                _transcript.SelectionColor = Color.Black;
+                _transcript.SelectionFont = MsnTheme.FontNormal;
+                if (!string.IsNullOrEmpty(embed.Description))
+                    _transcript.AppendText(embed.Description + "\n");
+                if (!string.IsNullOrEmpty(embed.Url))
+                    _transcript.AppendText(embed.Url + "\n");
+            }
+
+            foreach (var attachment in msg.Attachments)
+            {
+                string size = attachment.Size > 0 ? " (" + Math.Max(1, attachment.Size / 1024) + " KB)" : "";
+                _transcript.SelectionColor = MsnTheme.LinkBlue;
+                _transcript.SelectionFont = MsnTheme.FontSmall;
+                _transcript.AppendText("[Attachment] " + attachment.FileName + size + "\n");
+                if (!string.IsNullOrEmpty(attachment.Url))
+                    _transcript.AppendText(attachment.Url + "\n");
+            }
+            _transcript.SelectionColor = Color.Black;
+            _transcript.SelectionFont = MsnTheme.FontNormal;
+            _transcript.AppendText("\n");
 
             _transcript.SelectionStart = _transcript.TextLength;
             _transcript.ScrollToCaret();
@@ -218,7 +390,15 @@ namespace Aerocord.UI
             if (App.Me != null && userId == App.Me.Id) return;
             if (InvokeRequired) { BeginInvoke((Action)(() => OnTypingSeen(channelId, userId))); return; }
 
-            _typingLabel.Text = _channel.DisplayName + " is typing...";
+            string typingName = "Someone";
+            var friend = App.Friends.Find(r => r.User != null && r.User.Id == userId);
+            if (friend != null) typingName = friend.User.DisplayName;
+            else
+            {
+                var recipient = _channel.Recipients.Find(user => user.Id == userId);
+                if (recipient != null) typingName = recipient.DisplayName;
+            }
+            _typingLabel.Text = typingName + " is typing...";
             if (_typingClearTimer == null)
             {
                 _typingClearTimer = new Timer { Interval = 4000 };
