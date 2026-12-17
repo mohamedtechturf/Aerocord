@@ -49,6 +49,15 @@ namespace Aerocord.Core
         public PresenceStatus Status = PresenceStatus.Offline;
         public string CustomStatusText;
 
+        public string AvatarUrl
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(Id) || string.IsNullOrEmpty(AvatarHash)) return null;
+                return "https://cdn.discordapp.com/avatars/" + Id + "/" + AvatarHash + ".png?size=128";
+            }
+        }
+
         public string DisplayName
         {
             get
@@ -92,6 +101,8 @@ namespace Aerocord.Core
         public ChannelKind Kind;
         public int Position;
         public string ParentId;
+        public bool IsViewable = true;
+        public bool CanSend = true;
         // For DMs: the other participant(s)
         public List<DiscordUser> Recipients = new List<DiscordUser>();
 
@@ -129,6 +140,29 @@ namespace Aerocord.Core
             c.Kind = KindFromType((int)n["type"].AsLong(0));
             c.Position = (int)n["position"].AsLong(0);
             c.ParentId = n["parent_id"].AsString(null);
+            bool everyoneDenied = false;
+            bool everyoneAllowed = false;
+            bool sendDenied = false;
+            bool sendAllowed = false;
+            foreach (var overwrite in n["permission_overwrites"].Items())
+            {
+                if (overwrite["id"].AsString() != "0" && overwrite["id"].AsString() != n["guild_id"].AsString(""))
+                {
+                    // Explicit ID overwrites are role or member based. The guild-wide @everyone
+                    // overwrite is a conservative fallback until role membership is available.
+                }
+                if (overwrite["type"].AsLong(0) == 0)
+                {
+                    long allow = overwrite["allow"].AsLong(0);
+                    long deny = overwrite["deny"].AsLong(0);
+                    everyoneAllowed = (allow & 1024) != 0;
+                    everyoneDenied = (deny & 1024) != 0;
+                    sendAllowed = (allow & 2048) != 0;
+                    sendDenied = (deny & 2048) != 0;
+                }
+            }
+            c.IsViewable = everyoneAllowed || !everyoneDenied;
+            c.CanSend = c.IsViewable && (sendAllowed || !sendDenied);
             foreach (var r in n["recipients"].Items())
             {
                 var u = DiscordUser.FromJson(r);
@@ -169,14 +203,19 @@ namespace Aerocord.Core
         public DiscordUser Author;
         public DateTime Timestamp;
         public bool IsFromSelf;
+        public string GuildId;
+        public string GuildName;
+        public string ChannelName;
         public readonly List<DiscordAttachment> Attachments = new List<DiscordAttachment>();
         public readonly List<DiscordEmbed> Embeds = new List<DiscordEmbed>();
+        public readonly List<DiscordSticker> Stickers = new List<DiscordSticker>();
 
         public static DiscordMessage FromJson(JNode n)
         {
             var m = new DiscordMessage();
             m.Id = n["id"].AsString();
             m.ChannelId = n["channel_id"].AsString();
+            m.GuildId = n["guild_id"].AsString(null);
             m.Content = n["content"].AsString("");
             m.Author = DiscordUser.FromJson(n["author"]);
             DateTime ts;
@@ -186,7 +225,35 @@ namespace Aerocord.Core
                 m.Attachments.Add(DiscordAttachment.FromJson(attachment));
             foreach (var embed in n["embeds"].Items())
                 m.Embeds.Add(DiscordEmbed.FromJson(embed));
+            foreach (var sticker in n["sticker_items"].Items())
+                m.Stickers.Add(DiscordSticker.FromJson(sticker));
             return m;
+        }
+    }
+
+    public class DiscordSticker
+    {
+        public string Id;
+        public string Name;
+        public int FormatType;
+
+        public string Url
+        {
+            get
+            {
+                string extension = FormatType == 1 ? "png" : (FormatType == 2 ? "png" : "png");
+                return "https://media.discordapp.net/stickers/" + Id + "." + extension + "?size=160";
+            }
+        }
+
+        public static DiscordSticker FromJson(JNode n)
+        {
+            return new DiscordSticker
+            {
+                Id = n["id"].AsString(),
+                Name = n["name"].AsString("Sticker"),
+                FormatType = (int)n["format_type"].AsLong(1)
+            };
         }
     }
 

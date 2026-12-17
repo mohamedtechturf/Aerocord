@@ -2,10 +2,46 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
+using System.Collections.Generic;
+using System.Net.Http;
+using System.IO;
+using System.Threading.Tasks;
 using Aerocord.Core;
 
 namespace Aerocord.UI
 {
+    public static class AvatarCache
+    {
+        private static readonly HttpClient Http = new HttpClient();
+        private static readonly Dictionary<string, Image> Images = new Dictionary<string, Image>();
+        private static readonly object Lock = new object();
+
+        public static async Task<Image> GetAsync(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return null;
+            lock (Lock)
+            {
+                Image cached;
+                if (Images.TryGetValue(url, out cached)) return cached;
+            }
+            try
+            {
+                byte[] bytes = await Http.GetByteArrayAsync(url).ConfigureAwait(false);
+                using (var stream = new MemoryStream(bytes))
+                using (var source = Image.FromStream(stream))
+                {
+                    var copy = new Bitmap(source);
+                    lock (Lock) Images[url] = copy;
+                    return copy;
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
     public static class MsnTheme
     {
         public static readonly Color HeaderTop = Color.FromArgb(0x6E, 0xA9, 0xEE);
@@ -54,7 +90,7 @@ namespace Aerocord.UI
                 case PresenceStatus.Online: return "Online";
                 case PresenceStatus.Idle: return "Away";
                 case PresenceStatus.DoNotDisturb: return "Busy";
-                case PresenceStatus.Invisible: return "Appear Offline";
+                case PresenceStatus.Invisible: return "Offline";
                 default: return "Offline";
             }
         }

@@ -63,6 +63,8 @@ namespace Aerocord.UI
         private string _subtitle;
         private bool _hover;
         private bool _selected;
+        private string _avatarUrl;
+        private Image _avatarImage;
 
         public bool Selected
         {
@@ -87,6 +89,18 @@ namespace Aerocord.UI
             MouseLeave += (s, e) => { _hover = false; Invalidate(); };
         }
 
+        public async void SetAvatarUrl(string url)
+        {
+            _avatarUrl = url;
+            if (string.IsNullOrEmpty(url)) { _avatarImage = null; Invalidate(); return; }
+            var image = await AvatarCache.GetAsync(url).ConfigureAwait(true);
+            if (!IsDisposed && _avatarUrl == url)
+            {
+                _avatarImage = image;
+                Invalidate();
+            }
+        }
+
         public void SetStatus(PresenceStatus status)
         {
             Status = status;
@@ -104,15 +118,31 @@ namespace Aerocord.UI
 
             // Avatar placeholder circle with initials
             var avatarRect = new Rectangle(8, 6, 28, 28);
-            using (var avBrush = new SolidBrush(Color.FromArgb(0x7A, 0xA7, 0xDE)))
-                g.FillEllipse(avBrush, avatarRect);
-            string initials = GetInitials(_name);
-            using (var textBrush = new SolidBrush(Color.White))
+            if (_avatarImage != null)
             {
-                var sz = g.MeasureString(initials, MsnTheme.FontSmall);
-                g.DrawString(initials, MsnTheme.FontSmall, textBrush,
-                    avatarRect.X + (avatarRect.Width - sz.Width) / 2,
-                    avatarRect.Y + (avatarRect.Height - sz.Height) / 2);
+                using (var path = MsnTheme.RoundedRect(avatarRect, 14))
+                {
+                    var state = g.Save();
+                    try
+                    {
+                        g.SetClip(path);
+                        g.DrawImage(_avatarImage, avatarRect);
+                    }
+                    finally { g.Restore(state); }
+                }
+            }
+            else
+            {
+                using (var avBrush = new SolidBrush(Color.FromArgb(0x7A, 0xA7, 0xDE)))
+                    g.FillEllipse(avBrush, avatarRect);
+                string initials = GetInitials(_name);
+                using (var textBrush = new SolidBrush(Color.White))
+                {
+                    var sz = g.MeasureString(initials, MsnTheme.FontSmall);
+                    g.DrawString(initials, MsnTheme.FontSmall, textBrush,
+                        avatarRect.X + (avatarRect.Width - sz.Width) / 2,
+                        avatarRect.Y + (avatarRect.Height - sz.Height) / 2);
+                }
             }
 
             // Status dot, bottom-right of avatar

@@ -38,6 +38,10 @@ please make it deliberately:
   message, reflected on Discord for real.
 - Desktop notifications (tray balloon + sound) for new messages when a
   conversation window isn't focused.
+- Live guild voice audio: microphone capture, Opus encoding, Discord RTP
+  encryption, UDP playback, mute, deafen, and disconnect controls.
+- Sticker picker for guild stickers and direct GIF URL sending; sticker
+  previews and GIF/attachment links appear in conversation history.
 - A "Nudge" button — shakes the chat window and pings the other person with a
   message so they know (this is a fun local recreation, not a real Discord
   feature, so it only "does something" visually for people also using this
@@ -47,14 +51,8 @@ please make it deliberately:
 
 ## What's out of scope / limited
 
-- **Voice/video calls**: joining a voice channel is implemented at the
-  *signaling* level only (the voice gateway handshake, UDP IP discovery,
-  session negotiation) — Discord will show you as connected to the channel.
-  Actual audio capture/encode (Opus) and playback are **not** implemented,
-  because that needs native/NuGet packages (e.g. Concentus for managed Opus,
-  NAudio for mic/speaker access) that couldn't be fetched in the offline
-  environment this was built in. The code has clear `TODO(audio)` markers
-  showing exactly where to wire that in — see `Core/DiscordVoiceClient.cs`.
+- **Voice is guild-channel-only**: direct-message and group-DM calling,
+  screen share, and video are not implemented.
 - No screen share, threads, forums, full rich embed rendering, reactions,
   file upload/download, message editing, or emoji/GIF picker yet. The
   architecture (REST + Gateway clients, `AppState`, message model) is set up

@@ -1,0 +1,22 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Restore and build Aerocord",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "msbuild",
+        "Aerocord/Aerocord.csproj",
+        "/t:Restore;Build",
+        "/p:Configuration=Debug",
+        "/verbosity:minimal"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": "$msCompile"
+    }
+  ]
+}

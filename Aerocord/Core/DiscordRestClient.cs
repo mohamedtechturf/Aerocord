@@ -147,6 +147,26 @@ namespace Aerocord.Core
             JNode n = await PostAsync("/users/@me/channels", payload).ConfigureAwait(false);
             return DiscordChannel.FromJson(n);
         }
+
+        public async Task<DiscordSticker> SendStickerAsync(string channelId, string stickerId)
+        {
+            var payload = new Dictionary<string, object>
+            {
+                { "sticker_ids", new[] { stickerId } }
+            };
+            JNode n = await PostAsync("/channels/" + channelId + "/messages", payload).ConfigureAwait(false);
+            var stickerNode = n["sticker_items"][0];
+            return stickerNode.IsNull ? null : DiscordSticker.FromJson(stickerNode);
+        }
+
+        public async Task<List<DiscordSticker>> GetGuildStickersAsync(string guildId)
+        {
+            JNode n = await GetAsync("/guilds/" + guildId + "/stickers").ConfigureAwait(false);
+            var result = new List<DiscordSticker>();
+            foreach (var sticker in n.Items())
+                result.Add(DiscordSticker.FromJson(sticker));
+            return result;
+        }
     }
 
     public class DiscordApiException : Exception

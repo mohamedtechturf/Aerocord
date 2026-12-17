@@ -20,6 +20,13 @@ namespace Aerocord.UI
         private NotifyIcon _trayIcon;
         private ContextMenuStrip _trayMenu;
         private bool _reallyExiting;
+        private ToolStripMenuItem _voiceMenu;
+        private ToolStripMenuItem _voiceMuteItem;
+        private ToolStripMenuItem _voiceDeafenItem;
+        private bool _voiceMuted;
+        private bool _voiceDeafened;
+        private Image _selfAvatarImage;
+        private string _selfAvatarUrl;
 
         private readonly Dictionary<string, ChatWindowForm> _openWindows = new Dictionary<string, ChatWindowForm>();
         private readonly Dictionary<string, ContactTileControl> _friendTiles = new Dictionary<string, ContactTileControl>();
@@ -32,6 +39,7 @@ namespace Aerocord.UI
             BuildTrayIcon();
             HookAppEvents();
             Load += (s, e) => RebuildBuddyList();
+            Load += async (s, e) => await LoadSelfAvatarAsync();
         }
 
         #region UI construction
@@ -56,7 +64,7 @@ namespace Aerocord.UI
                 Width = 140,
                 Font = MsnTheme.FontSmall
             };
-            _statusCombo.Items.AddRange(new object[] { "Online", "Away", "Busy", "Appear Offline" });
+            _statusCombo.Items.AddRange(new object[] { "Online", "Away", "Busy", "Offline" });
             _statusCombo.SelectedIndex = 0;
             _statusCombo.SelectedIndexChanged += StatusCombo_SelectedIndexChanged;
             _headerPanel.Controls.Add(_statusCombo);
@@ -86,7 +94,13 @@ namespace Aerocord.UI
             var scrollHost = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = MsnTheme.PanelBackground };
             _listPanel = new Panel { Location = new Point(0, 0), Width = scrollHost.ClientSize.Width, AutoSize = false, BackColor = MsnTheme.PanelBackground };
             scrollHost.Controls.Add(_listPanel);
-            scrollHost.Resize += (s, e) => { _listPanel.Width = scrollHost.ClientSize.Width - (scrollHost.VerticalScroll.Visible ? 18 : 2); RebuildBuddyList(); };
+            scrollHost.Resize += (s, e) =>
+            {
+                if (_listPanel == null || scrollHost.ClientSize.Width <= 0) return;
+                int width = scrollHost.ClientSize.Width - (scrollHost.VerticalScroll.Visible ? 18 : 2);
+                if (width > 0) _listPanel.Width = width;
+                RebuildBuddyList();
+            };
             Controls.Add(scrollHost);
             scrollHost.BringToFront();
 
@@ -103,6 +117,16 @@ namespace Aerocord.UI
             fileMenu.DropDownItems.Add(new ToolStripSeparator());
             fileMenu.DropDownItems.Add(exitItem);
             menu.Items.Add(fileMenu);
+            _voiceMenu = new ToolStripMenuItem("Voice");
+            _voiceMuteItem = new ToolStripMenuItem("Mute Microphone", null, async (s, e) => await ToggleVoiceMuteAsync());
+            _voiceDeafenItem = new ToolStripMenuItem("Deafen", null, async (s, e) => await ToggleVoiceDeafenAsync());
+            var leaveVoiceItem = new ToolStripMenuItem("Disconnect", null, async (s, e) => await LeaveVoiceAsync());
+            _voiceMenu.DropDownItems.Add(_voiceMuteItem);
+            _voiceMenu.DropDownItems.Add(_voiceDeafenItem);
+            _voiceMenu.DropDownItems.Add(new ToolStripSeparator());
+            _voiceMenu.DropDownItems.Add(leaveVoiceItem);
+            _voiceMenu.Enabled = false;
+            menu.Items.Add(_voiceMenu);
             MainMenuStrip = menu;
             Controls.Add(menu);
             menu.BringToFront();
@@ -118,13 +142,29 @@ namespace Aerocord.UI
             MsnTheme.DrawVerticalGradient(g, _headerPanel.ClientRectangle, MsnTheme.HeaderTop, MsnTheme.HeaderBottom);
 
             var avatarRect = new Rectangle(10, 8, 40, 40);
-            using (var avBrush = new SolidBrush(Color.FromArgb(0xE0, 0xEC, 0xFB)))
-                g.FillEllipse(avBrush, avatarRect);
-            string initials = App != null && App.Me != null && !string.IsNullOrEmpty(App.Me.DisplayName)
-                ? App.Me.DisplayName.Substring(0, 1).ToUpperInvariant() : "?";
-            using (var f = MsnTheme.FontTitle)
-            using (var tb = new SolidBrush(MsnTheme.HeaderBottom))
-                g.DrawString(initials, f, tb, avatarRect.X + 10, avatarRect.Y + 4);
+            if (_selfAvatarImage != null)
+            {
+                using (var path = MsnTheme.RoundedRect(avatarRect, 20))
+                {
+                    var state = g.Save();
+                    try
+                    {
+                        g.SetClip(path);
+                        g.DrawImage(_selfAvatarImage, avatarRect);
+                    }
+                    finally { g.Restore(state); }
+                }
+            }
+            else
+            {
+                using (var avBrush = new SolidBrush(Color.FromArgb(0xE0, 0xEC, 0xFB)))
+                    g.FillEllipse(avBrush, avatarRect);
+                string initials = App != null && App.Me != null && !string.IsNullOrEmpty(App.Me.DisplayName)
+                    ? App.Me.DisplayName.Substring(0, 1).ToUpperInvariant() : "?";
+                using (var f = MsnTheme.FontTitle)
+                using (var tb = new SolidBrush(MsnTheme.HeaderBottom))
+                    g.DrawString(initials, f, tb, avatarRect.X + 10, avatarRect.Y + 4);
+            }
 
             string name = App != null && App.Me != null ? App.Me.DisplayName : "Signing in...";
             using (var nameBrush = new SolidBrush(Color.White))
@@ -145,7 +185,7 @@ namespace Aerocord.UI
             statusMenu.DropDownItems.Add("Online", null, async (s, e) => await SetStatusAsync(PresenceStatus.Online));
             statusMenu.DropDownItems.Add("Away", null, async (s, e) => await SetStatusAsync(PresenceStatus.Idle));
             statusMenu.DropDownItems.Add("Busy", null, async (s, e) => await SetStatusAsync(PresenceStatus.DoNotDisturb));
-            statusMenu.DropDownItems.Add("Appear Offline", null, async (s, e) => await SetStatusAsync(PresenceStatus.Invisible));
+            statusMenu.DropDownItems.Add("Offline", null, async (s, e) => await SetStatusAsync(PresenceStatus.Invisible));
             _trayMenu.Items.Add(statusMenu);
 
             _trayMenu.Items.Add(new ToolStripSeparator());
@@ -161,13 +201,42 @@ namespace Aerocord.UI
             _trayIcon.DoubleClick += (s, e) => RestoreFromTray();
         }
 
+        private async System.Threading.Tasks.Task LoadSelfAvatarAsync()
+        {
+            if (App == null || App.Me == null) return;
+            _selfAvatarUrl = App.Me.AvatarUrl;
+            if (string.IsNullOrEmpty(_selfAvatarUrl)) return;
+            var image = await AvatarCache.GetAsync(_selfAvatarUrl).ConfigureAwait(true);
+            if (!IsDisposed && _selfAvatarUrl == App.Me.AvatarUrl)
+            {
+                _selfAvatarImage = image;
+                _headerPanel.Invalidate();
+            }
+        }
+
         private async System.Threading.Tasks.Task SetStatusAsync(PresenceStatus status)
         {
             App.MyStatus = status;
             _statusCombo.SelectedIndexChanged -= StatusCombo_SelectedIndexChanged;
             _statusCombo.SelectedIndex = StatusToComboIndex(status);
             _statusCombo.SelectedIndexChanged += StatusCombo_SelectedIndexChanged;
+            _headerPanel.Invalidate();
             await App.Gateway.SendPresenceUpdateAsync(status, App.MyCustomStatus);
+        }
+
+        private void OnMyStatusChanged(PresenceStatus status, string customStatus)
+        {
+            if (IsDisposed) return;
+            BeginInvoke((Action)(() =>
+            {
+                App.MyStatus = status;
+                App.MyCustomStatus = customStatus ?? "";
+                _statusCombo.SelectedIndexChanged -= StatusCombo_SelectedIndexChanged;
+                _statusCombo.SelectedIndex = StatusToComboIndex(status);
+                _statusCombo.SelectedIndexChanged += StatusCombo_SelectedIndexChanged;
+                _customStatusBox.Text = App.MyCustomStatus;
+                _headerPanel.Invalidate();
+            }));
         }
 
         private static int StatusToComboIndex(PresenceStatus s)
@@ -193,25 +262,30 @@ namespace Aerocord.UI
             }
             App.MyStatus = status;
             await App.Gateway.SendPresenceUpdateAsync(status, App.MyCustomStatus);
+            _headerPanel.Invalidate();
         }
 
         private void HideToTray()
         {
+            if (IsDisposed) return;
             Hide();
-            ShowInTaskbar = false;
+            try { ShowInTaskbar = false; } catch { }
         }
 
         private void RestoreFromTray()
         {
+            if (IsDisposed) return;
             Show();
-            ShowInTaskbar = true;
+            try { ShowInTaskbar = true; } catch { }
             WindowState = FormWindowState.Normal;
             Activate();
+            if (_headerPanel != null) _headerPanel.Invalidate();
+            RebuildBuddyList();
         }
 
         private void MainForm_Resize(object sender, EventArgs e)
         {
-            if (WindowState == FormWindowState.Minimized)
+            if (!IsDisposed && WindowState == FormWindowState.Minimized)
                 HideToTray();
         }
 
@@ -226,6 +300,8 @@ namespace Aerocord.UI
         private void ExitApplication()
         {
             _reallyExiting = true;
+            if (App.Voice != null && App.Voice.IsConnected)
+                _ = App.Voice.LeaveAsync();
             _trayIcon.Visible = false;
             foreach (var w in _openWindows.Values.ToList()) w.Close();
             Application.Exit();
@@ -240,8 +316,17 @@ namespace Aerocord.UI
             if (App == null) return;
             App.MessageArrived += OnMessageArrived;
             App.PresenceChanged += OnPresenceChanged;
+            App.MyStatusChanged += OnMyStatusChanged;
             App.Disconnected += OnDisconnected;
             _statusStripLabel.Text = "Connected as " + (App.Me != null ? App.Me.DisplayName : "?");
+            if (App.MyStatus != PresenceStatus.Offline)
+            {
+                _statusCombo.SelectedIndexChanged -= StatusCombo_SelectedIndexChanged;
+                _statusCombo.SelectedIndex = StatusToComboIndex(App.MyStatus);
+                _statusCombo.SelectedIndexChanged += StatusCombo_SelectedIndexChanged;
+            }
+            if (!string.IsNullOrEmpty(App.MyCustomStatus))
+                _customStatusBox.Text = App.MyCustomStatus;
         }
 
         private void OnDisconnected()
@@ -296,7 +381,10 @@ namespace Aerocord.UI
 
         private void RebuildBuddyList()
         {
-            if (App == null) return;
+            if (App == null || _listPanel == null || IsDisposed) return;
+            int width = _listPanel.Width;
+            if (width < 80) width = ClientSize.Width > 80 ? ClientSize.Width : 260;
+            _listPanel.Width = width;
             _listPanel.SuspendLayout();
             _listPanel.Controls.Clear();
             _friendTiles.Clear();
@@ -311,7 +399,7 @@ namespace Aerocord.UI
                 foreach (var rel in App.Friends.OrderBy(r => r.User != null ? r.User.DisplayName : ""))
                 {
                     if (rel.User == null) continue;
-                    PresenceStatus status;
+                    PresenceStatus status = PresenceStatus.Offline;
                     App.PresenceByUserId.TryGetValue(rel.User.Id, out status);
                     var tile = new ContactTileControl(rel.User.DisplayName, MsnTheme.StatusLabel(status))
                     {
@@ -319,6 +407,7 @@ namespace Aerocord.UI
                         Width = _listPanel.Width
                     };
                     tile.SetStatus(status);
+                    tile.SetAvatarUrl(rel.User.AvatarUrl);
                     tile.Click += async (s, e) => await OpenDmAsync(rel.User);
                     PlaceControl(tile, ref y);
                     _friendTiles[rel.User.Id] = tile;
@@ -350,8 +439,14 @@ namespace Aerocord.UI
                 gh.ExpandedChanged += (s, e) => RebuildBuddyList();
                 PlaceControl(gh, ref y);
                 if (!gh.Expanded) continue;
+                var hiddenParents = new HashSet<string>(
+                    guild.Channels
+                        .Where(c => c.Kind == ChannelKind.GuildCategory && !c.IsViewable)
+                        .Select(c => c.Id));
                 foreach (var ch in guild.Channels
                     .Where(c => c.Kind == ChannelKind.GuildText || c.Kind == ChannelKind.GuildVoice)
+                    .Where(c => c.IsViewable)
+                    .Where(c => string.IsNullOrEmpty(c.ParentId) || !hiddenParents.Contains(c.ParentId))
                     .OrderBy(c => c.Position))
                 {
                     string prefix = ch.Kind == ChannelKind.GuildVoice ? "\uD83D\uDD0A " : "# ";
@@ -380,6 +475,39 @@ namespace Aerocord.UI
             c.Width = _listPanel.Width;
             _listPanel.Controls.Add(c);
             y += c.Height;
+        }
+
+        private async System.Threading.Tasks.Task ToggleVoiceMuteAsync()
+        {
+            if (App.Voice == null || !App.Voice.IsConnected) return;
+            _voiceMuted = !_voiceMuted;
+            if (_voiceMuted) _voiceDeafened = false;
+            _voiceMuteItem.Text = _voiceMuted ? "Unmute Microphone" : "Mute Microphone";
+            _voiceMuteItem.Checked = _voiceMuted;
+            _voiceDeafenItem.Text = "Deafen";
+            _voiceDeafenItem.Checked = false;
+            await App.Voice.SetMuteDeafenAsync(_voiceMuted, false);
+        }
+
+        private async System.Threading.Tasks.Task ToggleVoiceDeafenAsync()
+        {
+            if (App.Voice == null || !App.Voice.IsConnected) return;
+            _voiceDeafened = !_voiceDeafened;
+            _voiceDeafenItem.Text = _voiceDeafened ? "Undeafen" : "Deafen";
+            _voiceDeafenItem.Checked = _voiceDeafened;
+            if (_voiceDeafened)
+            {
+                _voiceMuted = true;
+                _voiceMuteItem.Text = "Unmute Microphone";
+                _voiceMuteItem.Checked = true;
+            }
+            await App.Voice.SetMuteDeafenAsync(_voiceMuted, _voiceDeafened);
+        }
+
+        private async System.Threading.Tasks.Task LeaveVoiceAsync()
+        {
+            if (App.Voice == null) return;
+            await App.Voice.LeaveAsync();
         }
 
         private async System.Threading.Tasks.Task OpenDmAsync(DiscordUser user)
@@ -413,15 +541,46 @@ namespace Aerocord.UI
         {
             var confirm = MessageBox.Show(this,
                 "Join voice channel \"" + channel.Name + "\"?\n\n" +
-                "Experimental: this connects and shows you as present in the channel,\n" +
-                "but this build does not send or play actual audio.",
-                "Join voice (experimental)", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                "Aerocord will capture from your default microphone and play\n" +
+                "from your default speakers.",
+                "Join voice", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (confirm != DialogResult.Yes) return;
 
             _statusStripLabel.Text = "Joining voice: " + channel.Name + "...";
-            App.Voice.VoiceReady += () => BeginInvoke((Action)(() => _statusStripLabel.Text = "Voice connected: " + channel.Name + " (signaling only, no audio)"));
+            App.Voice.VoiceReady += () => BeginInvoke((Action)(() =>
+            {
+                _statusStripLabel.Text = "Voice connected: " + channel.Name;
+                _voiceMenu.Enabled = true;
+                _voiceMuted = false;
+                _voiceDeafened = false;
+                _voiceMuteItem.Text = "Mute Microphone";
+                _voiceDeafenItem.Text = "Deafen";
+            }));
             App.Voice.VoiceError += err => BeginInvoke((Action)(() => _statusStripLabel.Text = "Voice error: " + err));
-            await App.Voice.JoinAsync(guild.Id, channel.Id);
+            App.Voice.VoiceLeft += () => BeginInvoke((Action)(() =>
+            {
+                _statusStripLabel.Text = "Voice disconnected";
+                _voiceMenu.Enabled = false;
+            }));
+            try
+            {
+                await App.Voice.JoinAsync(guild.Id, channel.Id);
+                var timeout = new Timer { Interval = 16000 };
+                timeout.Tick += (s, e) =>
+                {
+                    timeout.Stop();
+                    timeout.Dispose();
+                    if (App.Voice != null && !App.Voice.IsConnected)
+                        BeginInvoke((Action)(() => _statusStripLabel.Text = "Voice connection cancelled"));
+                };
+                timeout.Start();
+            }
+            catch (Exception ex)
+            {
+                _statusStripLabel.Text = "Voice error: " + ex.Message;
+                _voiceMenu.Enabled = false;
+                try { await App.Voice.LeaveAsync(); } catch { }
+            }
         }
 
         #endregion

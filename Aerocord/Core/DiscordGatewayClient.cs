@@ -28,6 +28,7 @@ namespace Aerocord.Core
         public event Action<DiscordGuild> GuildAvailable;
         public event Action<DiscordMessage> MessageCreated;
         public event Action<string, PresenceStatus> PresenceUpdated;
+        public event Action<string, PresenceStatus, string> PresenceDetailsUpdated;
         public event Action<string, string> TypingStarted; // channelId, userId
         public event Action Disconnected;
         public event Action<Exception> ConnectionError;
@@ -138,6 +139,31 @@ namespace Aerocord.Core
                 case "READY":
                     _sessionId = d["session_id"].AsString();
                     CurrentUserId = d["user"]["id"].AsString();
+                    if (d.Has("presences"))
+                    {
+                        foreach (var presence in d["presences"].Items())
+                        {
+                            string uid = presence["user"]["id"].AsString();
+                            var status = PresenceStatusHelper.FromApiString(presence["status"].AsString("offline"));
+                            string customStatus = "";
+                            foreach (var activity in presence["activities"].Items())
+                            {
+                                if ((int)activity["type"].AsLong(0) == 4)
+                                    customStatus = activity["state"].AsString("");
+                            }
+                            if (!string.IsNullOrEmpty(uid))
+                            {
+                                PresenceUpdated?.Invoke(uid, status);
+                                PresenceDetailsUpdated?.Invoke(uid, status, customStatus);
+                            }
+                        }
+                    }
+                    foreach (var session in d["sessions"].Items())
+                    {
+                        var status = PresenceStatusHelper.FromApiString(session["status"].AsString(""));
+                        if (!session["status"].IsNull)
+                            PresenceUpdated?.Invoke(CurrentUserId, status);
+                    }
                     Ready?.Invoke(d);
                     foreach (var g in d["guilds"].Items())
                     {
@@ -158,10 +184,19 @@ namespace Aerocord.Core
                     break;
 
                 case "PRESENCE_UPDATE":
-                    string uid = d["user"]["id"].AsString();
-                    var status = PresenceStatusHelper.FromApiString(d["status"].AsString("offline"));
-                    if (!string.IsNullOrEmpty(uid))
-                        PresenceUpdated?.Invoke(uid, status);
+                    string presenceUid = d["user"]["id"].AsString();
+                    var presenceStatus = PresenceStatusHelper.FromApiString(d["status"].AsString("offline"));
+                    string presenceCustomStatus = "";
+                    foreach (var activity in d["activities"].Items())
+                    {
+                        if ((int)activity["type"].AsLong(0) == 4)
+                            presenceCustomStatus = activity["state"].AsString("");
+                    }
+                    if (!string.IsNullOrEmpty(presenceUid))
+                    {
+                        PresenceUpdated?.Invoke(presenceUid, presenceStatus);
+                        PresenceDetailsUpdated?.Invoke(presenceUid, presenceStatus, presenceCustomStatus);
+                    }
                     break;
 
                 case "TYPING_START":
@@ -176,7 +211,8 @@ namespace Aerocord.Core
                     break;
 
                 case "VOICE_STATE_UPDATE":
-                    if (d["user_id"].AsString() == CurrentUserId)
+                    if (d["user_id"].AsString() == CurrentUserId &&
+                        !d["channel_id"].IsNull)
                         VoiceStateSessionUpdated?.Invoke(d["session_id"].AsString());
                     break;
             }

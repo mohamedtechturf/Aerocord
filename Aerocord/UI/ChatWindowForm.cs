@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -22,7 +23,11 @@ namespace Aerocord.UI
         private Label _searchInfo;
         private Button _sendButton;
         private Button _nudgeButton;
+        private Button _gifButton;
+        private Button _stickerButton;
         private Label _typingLabel;
+        private Image _headerAvatarImage;
+        private string _headerAvatarUrl;
         private readonly HashSet<string> _displayedMessageIds = new HashSet<string>();
         private int _lastSearchIndex;
         private int _highlightStart = -1;
@@ -57,6 +62,23 @@ namespace Aerocord.UI
             _headerPanel.Paint += (s, e) =>
             {
                 MsnTheme.DrawVerticalGradient(e.Graphics, _headerPanel.ClientRectangle, MsnTheme.HeaderTop, MsnTheme.HeaderBottom);
+                if (_headerAvatarImage != null)
+                {
+                    var avatarRect = new Rectangle(6, 5, 30, 30);
+                    using (var path = MsnTheme.RoundedRect(avatarRect, 15))
+                    {
+                        var state = e.Graphics.Save();
+                        try
+                        {
+                            e.Graphics.SetClip(path);
+                            e.Graphics.DrawImage(_headerAvatarImage, avatarRect);
+                        }
+                        finally { e.Graphics.Restore(state); }
+                    }
+                    using (var b = new SolidBrush(Color.White))
+                        e.Graphics.DrawString(_channel.DisplayName, MsnTheme.FontBold, b, new PointF(44, 10));
+                    return;
+                }
                 using (var b = new SolidBrush(Color.White))
                     e.Graphics.DrawString(_channel.DisplayName, MsnTheme.FontBold, b, new PointF(10, 10));
             };
@@ -125,8 +147,18 @@ namespace Aerocord.UI
             MsnTheme.StyleFlatButton(_nudgeButton);
             _nudgeButton.Click += async (s, e) => await SendNudgeAsync();
 
+            _gifButton = new Button { Text = "GIF", Size = new Size(50, 30), Location = new Point(5, 5) };
+            MsnTheme.StyleFlatButton(_gifButton);
+            _gifButton.Click += async (s, e) => await SendGifAsync();
+
+            _stickerButton = new Button { Text = "Sticker", Size = new Size(64, 30), Location = new Point(61, 5) };
+            MsnTheme.StyleFlatButton(_stickerButton);
+            _stickerButton.Click += async (s, e) => await SendStickerAsync();
+
             buttonRow.Controls.Add(_sendButton);
             buttonRow.Controls.Add(_nudgeButton);
+            buttonRow.Controls.Add(_gifButton);
+            buttonRow.Controls.Add(_stickerButton);
             bottomPanel.Controls.Add(buttonRow);
             Controls.Add(bottomPanel);
             bottomPanel.BringToFront();
@@ -154,11 +186,46 @@ namespace Aerocord.UI
         private async void ChatWindowForm_Load(object sender, EventArgs e)
         {
             _inputBox.Focus();
+            if (_channel.Recipients.Count > 0)
+            {
+                _headerAvatarUrl = _channel.Recipients[0].AvatarUrl;
+                if (!string.IsNullOrEmpty(_headerAvatarUrl))
+                {
+                    _headerAvatarImage = await AvatarCache.GetAsync(_headerAvatarUrl).ConfigureAwait(true);
+                    if (!IsDisposed) _headerPanel.Invalidate();
+                }
+            }
+            if (!_channel.CanSend)
+            {
+                _inputBox.Enabled = false;
+                _sendButton.Enabled = false;
+                _nudgeButton.Enabled = false;
+                _gifButton.Enabled = false;
+                _stickerButton.Enabled = false;
+                _gifButton.Enabled = false;
+                _stickerButton.Enabled = false;
+                _inputBox.Text = "";
+                _inputBox.ReadOnly = true;
+                _inputBox.ForeColor = Color.DimGray;
+                _inputBox.Text = "You don't have permission to send messages";
+            }
             try
             {
                 var history = await App.Rest.GetMessagesAsync(_channel.Id, 50);
                 foreach (var m in history)
+                {
+                    if (string.IsNullOrEmpty(m.GuildId) && !string.IsNullOrEmpty(_channel.GuildId))
+                    {
+                        m.GuildId = _channel.GuildId;
+                        var guild = App.Guilds.FirstOrDefault(g => g.Id == _channel.GuildId);
+                        if (guild != null)
+                        {
+                            m.GuildName = guild.Name;
+                            m.ChannelName = _channel.Name;
+                        }
+                    }
                     AppendMessage(m, m.IsFromSelf || (App.Me != null && m.Author != null && m.Author.Id == App.Me.Id));
+                }
             }
             catch (Exception ex)
             {
@@ -285,6 +352,7 @@ namespace Aerocord.UI
             catch (Exception ex)
             {
                 AppendSystemLine("Failed to send: " + ex.Message);
+                HandleSendFailure(ex);
             }
             finally
             {
@@ -297,12 +365,122 @@ namespace Aerocord.UI
             }
         }
 
+        private async Task SendGifAsync()
+        {
+            if (!_channel.CanSend) return;
+            using (var dialog = new Form())
+            {
+                dialog.Text = "Send GIF";
+                dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dialog.StartPosition = FormStartPosition.CenterParent;
+                dialog.ClientSize = new Size(380, 120);
+                dialog.MinimizeBox = false;
+                dialog.MaximizeBox = false;
+                MsnTheme.StyleWindow(dialog);
+                var label = new Label { Text = "GIF URL:", Location = new Point(12, 12), AutoSize = true };
+                var input = new TextBox { Location = new Point(12, 35), Width = 350 };
+                var send = new Button { Text = "Send", Location = new Point(272, 72), Size = new Size(90, 28) };
+                MsnTheme.StyleFlatButton(send);
+                send.DialogResult = DialogResult.OK;
+                dialog.AcceptButton = send;
+                dialog.Controls.Add(label);
+                dialog.Controls.Add(input);
+                dialog.Controls.Add(send);
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+                string url = input.Text.Trim();
+                Uri uri;
+                if (!Uri.TryCreate(url, UriKind.Absolute, out uri) ||
+                    (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                {
+                    AppendSystemLine("Enter a valid http(s) GIF URL.");
+                    return;
+                }
+                await SendUrlMessageAsync(uri.AbsoluteUri);
+            }
+        }
+
+        private async Task SendStickerAsync()
+        {
+            if (!_channel.CanSend || string.IsNullOrEmpty(_channel.GuildId)) return;
+            try
+            {
+                var stickers = await App.Rest.GetGuildStickersAsync(_channel.GuildId);
+                if (stickers.Count == 0)
+                {
+                    AppendSystemLine("This server has no stickers available.");
+                    return;
+                }
+                using (var dialog = new Form())
+                {
+                    dialog.Text = "Choose a Sticker";
+                    dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+                    dialog.StartPosition = FormStartPosition.CenterParent;
+                    dialog.ClientSize = new Size(360, 420);
+                    MsnTheme.StyleWindow(dialog);
+                    var list = new ListBox
+                    {
+                        Dock = DockStyle.Fill,
+                        Font = MsnTheme.FontNormal
+                    };
+                    foreach (var sticker in stickers)
+                        list.Items.Add(sticker);
+                    list.DisplayMember = "Name";
+                    list.DoubleClick += (s, e) => dialog.DialogResult = DialogResult.OK;
+                    dialog.Controls.Add(list);
+                    if (dialog.ShowDialog(this) != DialogResult.OK || list.SelectedItem == null) return;
+                    var selected = (DiscordSticker)list.SelectedItem;
+                    await App.Rest.SendStickerAsync(_channel.Id, selected.Id);
+                }
+            }
+            catch (Exception ex)
+            {
+                HandleSendFailure(ex);
+                AppendSystemLine("Couldn't send sticker: " + ex.Message);
+            }
+        }
+
+        private async Task SendUrlMessageAsync(string url)
+        {
+            try
+            {
+                var sent = await App.Rest.SendMessageAsync(_channel.Id, url);
+                sent.IsFromSelf = true;
+                AppendMessage(sent, true);
+            }
+            catch (Exception ex)
+            {
+                HandleSendFailure(ex);
+                AppendSystemLine("Failed to send GIF: " + ex.Message);
+            }
+        }
+
         private async Task SendNudgeAsync()
         {
             Shake();
             System.Media.SystemSounds.Exclamation.Play();
             try { await App.Rest.SendMessageAsync(_channel.Id, NudgeMarker); }
-            catch { /* local shake still happened, don't block on network failure */ }
+            catch (Exception ex)
+            {
+                HandleSendFailure(ex);
+            }
+        }
+
+        private void HandleSendFailure(Exception ex)
+        {
+            var api = ex as DiscordApiException;
+            bool forbidden = (api != null && (api.StatusCode == 403 || api.StatusCode == 401))
+                || (ex.Message != null && (ex.Message.Contains("50013") || ex.Message.Contains("Missing Permissions")));
+            if (forbidden)
+            {
+                _inputBox.Enabled = true;
+                _inputBox.ReadOnly = true;
+                _inputBox.ForeColor = Color.DimGray;
+                _inputBox.Text = "You don't have permission to send messages";
+                _sendButton.Enabled = false;
+                _nudgeButton.Enabled = false;
+                _channel.CanSend = false;
+            }
         }
 
         /// <summary>Called by MainForm when a realtime message for this channel arrives.</summary>
@@ -323,9 +501,44 @@ namespace Aerocord.UI
         private void AppendMessage(DiscordMessage msg, bool isSelf)
         {
             if (!string.IsNullOrEmpty(msg.Id) && !_displayedMessageIds.Add(msg.Id)) return;
+            if (msg.Author != null)
+            {
+                string avatarUrl = msg.Author.AvatarUrl;
+                if (!string.IsNullOrEmpty(avatarUrl))
+                {
+                    var loadAvatar = AvatarCache.GetAsync(avatarUrl);
+                    loadAvatar.ContinueWith(t =>
+                    {
+                        if (IsDisposed) return;
+                        BeginInvoke((Action)(() =>
+                        {
+                            _headerAvatarUrl = avatarUrl;
+                            _headerAvatarImage = t.Result;
+                            _headerPanel.Invalidate();
+                        }));
+                    }, TaskScheduler.Default);
+                }
+            }
 
             string who = isSelf ? "You" : (msg.Author != null ? msg.Author.DisplayName : "Unknown");
             Color nameColor = isSelf ? Color.FromArgb(0x0B, 0x6E, 0x0B) : MsnTheme.HeaderBottom;
+            string context = "";
+            if (!string.IsNullOrEmpty(msg.GuildId))
+            {
+                var guild = App.Guilds.FirstOrDefault(g => g.Id == msg.GuildId);
+                if (guild != null)
+                {
+                    var channel = guild.Channels.FirstOrDefault(c => c.Id == msg.ChannelId);
+                    context = guild.Name + " / " + (channel != null ? "#" + channel.Name : "channel") + "  ";
+                }
+            }
+            if (!string.IsNullOrEmpty(context))
+            {
+                _transcript.SelectionStart = _transcript.TextLength;
+                _transcript.SelectionColor = Color.DimGray;
+                _transcript.SelectionFont = MsnTheme.FontSmall;
+                _transcript.AppendText(context);
+            }
 
             _transcript.SelectionStart = _transcript.TextLength;
             _transcript.SelectionColor = Color.Gray;
@@ -356,6 +569,15 @@ namespace Aerocord.UI
                     _transcript.AppendText(embed.Description + "\n");
                 if (!string.IsNullOrEmpty(embed.Url))
                     _transcript.AppendText(embed.Url + "\n");
+            }
+
+            foreach (var sticker in msg.Stickers)
+            {
+                _transcript.SelectionColor = MsnTheme.LinkBlue;
+                _transcript.SelectionFont = MsnTheme.FontBold;
+                _transcript.AppendText("[Sticker] " + sticker.Name + "\n");
+                _transcript.SelectionFont = MsnTheme.FontSmall;
+                _transcript.AppendText(sticker.Url + "\n");
             }
 
             foreach (var attachment in msg.Attachments)
